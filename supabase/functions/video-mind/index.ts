@@ -39,14 +39,34 @@ async function gemini(parts: unknown[], schema: unknown) {
   return JSON.parse(text);
 }
 
-async function transcribe(youtubeUrl: string) {
+// "https://youtu.be/abc?si=…" ou "...watch?v=abc" -> "abc"
+function youtubeId(url: string) {
+  return url.match(/(?:v=|youtu\.be\/|shorts\/|embed\/)([\w-]{11})/)?.[1] ?? null;
+}
+
+async function transcribe(rawUrl: string) {
+  const id = youtubeId(rawUrl ?? "");
+  if (!id) throw new Error("Lien YouTube invalide");
+  const youtubeUrl = `https://www.youtube.com/watch?v=${id}`;
+
+  // Vidéo déjà analysée : on la renvoie sans rappeler Gemini
+  const { data: existing } = await db
+    .from("videos")
+    .select()
+    .eq("youtube_url", youtubeUrl)
+    .order("created_at")
+    .limit(1)
+    .maybeSingle();
+  if (existing) return { video: existing };
+
   const result = await gemini(
     [
       { fileData: { fileUri: youtubeUrl } },
       {
         text:
           "Transcris fidèlement la parole de cette vidéo, dans sa langue d'origine. " +
-          "Découpe en segments de 10 à 30 secondes. start et end sont en SECONDES depuis le début. " +
+          "Découpe en segments courts de 10 à 30 secondes, chacun commençant exactement quand la phrase commence. " +
+          "start et end sont en SECONDES depuis le début de la vidéo, croissants et sans chevauchement. " +
           "Donne aussi un titre court et un résumé de 2 phrases en français.",
       },
     ],
@@ -79,50 +99,82 @@ async function transcribe(youtubeUrl: string) {
     .single();
   if (error) throw error;
 
-  const rows = result.segments.map((s: { start: number; end: number; text: string }) => ({
-    video_id: video.id,
-    start_sec: s.start,
-    end_sec: s.end,
-    text: s.text,
-  }));
+  // On écarte les segments incohérents plutôt que d'enregistrer de faux timestamps
+  const rows = result.segments
+    .filter((s: { start: number; end: number; text: string }) =>
+      Number.isInteger(s.start) && s.start >= 0 && s.end >= s.start && s.text?.trim()
+    )
+    .sort((a: { start: number }, b: { start: number }) => a.start - b.start)
+    .map((s: { start: number; end: number; text: string }) => ({
+      video_id: video.id,
+      start_sec: s.start,
+      end_sec: s.end,
+      text: s.text.trim(),
+    }));
+  if (rows.length === 0) {
+    await db.from("videos").delete().eq("id", video.id);
+    throw new Error("Aucune parole exploitable n'a été trouvée dans cette vidéo");
+  }
   const { error: segError } = await db.from("segments").insert(rows);
   if (segError) throw segError;
 
   return { video };
 }
 
+// 754 -> "12:34"
+function clock(sec: number) {
+  return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+}
+
 async function ask(videoId: string, question: string) {
+  if (!videoId || !question?.trim()) throw new Error("Vidéo ou question manquante");
   const { data: segments, error } = await db
     .from("segments")
     .select("id, start_sec, end_sec, text")
     .eq("video_id", videoId)
     .order("start_sec");
   if (error) throw error;
+  if (!segments?.length) {
+    return { answer: "Cette vidéo n'a pas encore de transcription : impossible de répondre.", sources: [] };
+  }
 
   // Transcription numérotée : Gemini doit citer ces numéros, pas inventer des timestamps
-  const transcript = segments.map((s) => `[${s.id}] ${s.text}`).join("\n");
+  const transcript = segments.map((s) => `[${s.id}] (${clock(s.start_sec)}) ${s.text}`).join("\n");
 
   const result = await gemini(
     [{
       text:
         "Voici la transcription d'une vidéo, découpée en segments numérotés :\n\n" + transcript +
         "\n\nQuestion de l'utilisateur : " + question +
-        "\n\nRéponds en français, clairement et brièvement, uniquement à partir de la transcription. " +
-        "Dans segment_ids, liste les numéros des segments (1 à 3) qui justifient le mieux ta réponse. " +
-        "Si la vidéo ne parle pas du sujet, dis-le et laisse segment_ids vide.",
+        "\n\nRéponds en français, de façon claire et pédagogique (2 à 5 phrases), uniquement à partir de la transcription. " +
+        "Dans sources, cite 1 à 3 segments qui justifient le mieux ta réponse : segment_id est le numéro entre crochets, " +
+        "why explique en une courte phrase ce que ce passage apporte. " +
+        "Si la vidéo ne parle pas du sujet, dis-le clairement et laisse sources vide. N'invente rien.",
     }],
     {
       type: "OBJECT",
       properties: {
         answer: { type: "STRING" },
-        segment_ids: { type: "ARRAY", items: { type: "INTEGER" } },
+        sources: {
+          type: "ARRAY",
+          items: {
+            type: "OBJECT",
+            properties: { segment_id: { type: "INTEGER" }, why: { type: "STRING" } },
+            required: ["segment_id", "why"],
+          },
+        },
       },
-      required: ["answer", "segment_ids"],
+      required: ["answer", "sources"],
     },
   );
 
-  // On ne garde que les segments qui existent vraiment en base
-  const sources = segments.filter((s) => result.segment_ids.includes(s.id));
+  // On ne garde que les segments qui existent vraiment en base : jamais de timestamp inventé
+  const byId = new Map(segments.map((s) => [s.id, s]));
+  const seen = new Set<number>();
+  const sources = (result.sources ?? [])
+    .filter((c: { segment_id: number }) => byId.has(c.segment_id) && !seen.has(c.segment_id) && seen.add(c.segment_id))
+    .map((c: { segment_id: number; why: string }) => ({ ...byId.get(c.segment_id)!, why: c.why }))
+    .sort((a: { start_sec: number }, b: { start_sec: number }) => a.start_sec - b.start_sec);
   return { answer: result.answer, sources };
 }
 
@@ -130,9 +182,10 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
     const body = await req.json();
-    const out = body.action === "transcribe"
-      ? await transcribe(body.youtubeUrl)
-      : await ask(body.videoId, body.question);
+    let out;
+    if (body.action === "transcribe") out = await transcribe(body.youtubeUrl);
+    else if (body.action === "ask") out = await ask(body.videoId, body.question);
+    else throw new Error("Action inconnue");
     return new Response(JSON.stringify(out), {
       headers: { ...cors, "Content-Type": "application/json" },
     });
