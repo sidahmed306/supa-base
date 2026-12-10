@@ -176,7 +176,7 @@ export default function App() {
           <p>Posez une question à une vidéo. Retrouvez le passage exact en un clic.</p>
         </div>
         <button className="ghost" onClick={() => setShowIntro(true)}>
-          ▶ Revoir l’intro
+          ▶ Revoir la démo
         </button>
       </header>
 
