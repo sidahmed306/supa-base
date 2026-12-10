@@ -167,20 +167,33 @@ export default function App() {
   return (
     <div className="app">
       {showIntro && <Intro onClose={closeIntro} />}
+      <div className="bg" aria-hidden="true">
+        <span className="light a" />
+        <span className="light b" />
+      </div>
 
       <header>
-        <div>
-          <h1 onClick={() => setVideo(null)}>
-            VIDEO <span>MIND</span>
-          </h1>
-          <p>Posez une question à une vidéo. Retrouvez le passage exact en un clic.</p>
-        </div>
+        <h1 onClick={() => setVideo(null)}>
+          VIDEO <span>MIND</span>
+        </h1>
         <button className="ghost" onClick={() => setShowIntro(true)}>
           ▶ Revoir la démo
         </button>
       </header>
 
-      <form className="row" onSubmit={analyze}>
+      {!video && (
+        <div className="hero">
+          <span className="pill">✦ Propulsé par Gemini et Supabase</span>
+          <h2>
+            Posez une question à une vidéo.
+            <br />
+            <span>Retrouvez le moment exact.</span>
+          </h2>
+          <p>Cours, documentaires, films : VIDEO MIND répond à partir de ce qui est réellement dit, et vous emmène au bon passage en un clic.</p>
+        </div>
+      )}
+
+      <form className="row search" onSubmit={analyze}>
         <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="Collez un lien YouTube (cours, documentaire, film…)" />
         <button disabled={!!loading}>Analyser</button>
       </form>
