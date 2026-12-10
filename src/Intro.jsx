@@ -168,7 +168,7 @@ function Chat({ title, input, sent, question, thinking, answer, source }) {
   )
 }
 
-export default function Intro({ onClose }) {
+export default function Intro({ onClose, onStart }) {
   const rm = useReducedMotion()
   const [t, setT] = useState(0)
   const [paused, setPaused] = useState(false)
@@ -403,7 +403,7 @@ export default function Intro({ onClose }) {
               <br />
               <span>La réponse est à un instant.</span>
             </h2>
-            <button className="dm-cta" onClick={onClose} autoFocus>
+            <button className="dm-cta" onClick={onStart ?? onClose} autoFocus>
               Commencer l’exploration →
             </button>
             <button className="dm-ghost" onClick={replay}>
