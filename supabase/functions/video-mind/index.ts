@@ -11,7 +11,7 @@ const cors = {
 };
 
 const GEMINI_KEY = Deno.env.get("GEMINI_API_KEY")!;
-const MODEL = Deno.env.get("GEMINI_MODEL") ?? "gemini-2.5-flash";
+const MODEL = Deno.env.get("GEMINI_MODEL") ?? "gemini-3.5-flash-lite";
 
 // Base de données avec la clé service (fournie automatiquement par Supabase)
 const db = createClient(
